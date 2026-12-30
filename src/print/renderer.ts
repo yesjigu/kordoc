@@ -15,9 +15,11 @@
 import { existsSync } from "fs"
 import MarkdownIt from "markdown-it"
 import type { IRBlock } from "../types.js"
+import { stripHtmlComments } from "../hwpx/md-comments.js"
 import { blocksToMarkdown } from "../table/builder.js"
+import { useKoreanEmphasis } from "./korean-emphasis.js"
 import { KordocError, escapeHtml } from "../utils.js"
-import { isParenNote, taskItemText } from "../shared/md-marks.js"
+import { frontMatterEnd, isParenNote, taskItemText } from "../shared/md-marks.js"
 
 // ─── 타입 ─────────────────────────────────────────
 
@@ -43,6 +45,11 @@ export interface PrintOptions {
   watermark?: string
   /** 사용자 정의 추가 CSS */
   extraCss?: string
+  /**
+   * 문단 안 줄바꿈을 그 자리에서 줄을 나눠 그린다. markdownToPdf·renderHtml 은 기본 false(마크다운처럼 빈칸으로 잇는다),
+   * blocksToPdf 는 기본 true: 문서에서 읽은 문단의 줄바꿈은 원본이 나눈 줄이다. parse() 의 markdown 을 넘길 때도 true 를 쓴다
+   */
+  breaks?: boolean
 }
 
 // ─── 프리셋 CSS ───────────────────────────────────
@@ -95,6 +102,15 @@ const md = new MarkdownIt({
   linkify: true,
   breaks: false,
 })
+useKoreanEmphasis(md)
+
+// 원고 맨 앞 YAML 머리말("---⏎title: …⏎---")은 본문이 아니다: 가로줄과 제목("title: … date: …")으로 찍혔다. HWPX 생성과 같은 판정이다
+md.core.ruler.after("normalize", "front_matter", state => {
+  if (!state.src.startsWith("---")) return
+  const lines = state.src.split("\n")
+  const end = frontMatterEnd(lines)
+  if (end > 0) state.src = lines.slice(end).join("\n")
+})
 
 const validateLink = md.validateLink
 md.validateLink = url => validateLink(url) && !isParenNote(md.normalizeLinkText(url))
@@ -103,6 +119,8 @@ md.core.ruler.before("inline", "task_items", ({ tokens }) => {
     if (tokens[i].type === "inline" && tokens[i - 2].type === "list_item_open") tokens[i].content = taskItemText(tokens[i].content)
   }
 })
+
+md.renderer.rules.softbreak = (_tokens, _idx, _options, env: { breaks?: boolean }) => env.breaks ? "<br>\n" : "\n"
 
 // Markdown can come from documents. Keep only the small HTML vocabulary emitted by
 // blocksToMarkdown for merged/nested tables, underlining and sub/superscripts; render other raw tags as text.
@@ -123,9 +141,12 @@ export function renderHtml(
   markdown: string,
   options?: PrintOptions,
 ): string {
+  // 원고의 HTML 주석은 편집 메모다. 원시 태그를 글자로 바꾸는 sanitizeRawHtml 이 주석까지 "<!-- … -->" 글자로 찍었다
+  // 파일 맨 앞 BOM 이 남으면 첫 줄의 머리말 "---" 과 제목 "# " 을 표지로 못 읽는다
+  markdown = stripHtmlComments(markdown.replace(/^\uFEFF/, ""))
   const preset = options?.preset ?? "default"
   const css = PRESETS[preset] + (options?.extraCss ?? "")
-  const body = md.render(markdown)
+  const body = md.render(markdown, { breaks: options?.breaks === true })
 
   const watermark = options?.watermark
     ? `<div class="watermark">${escapeHtml(options.watermark)}</div>`
@@ -304,5 +325,5 @@ export async function blocksToPdf(
   options?: PrintOptions,
 ): Promise<Buffer> {
   const markdown = blocksToMarkdown(blocks)
-  return markdownToPdf(markdown, options)
+  return markdownToPdf(markdown, { ...options, breaks: options?.breaks ?? true })
 }

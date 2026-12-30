@@ -233,6 +233,7 @@ await markdownToHwpx(md, {
 ```
 
 - 표 구분 줄의 `:-:`·`--:` 는 칸의 가운데·오른쪽 정렬이 됩니다(공문서 모드는 열 내용으로 정렬을 정합니다). 줄 앞뒤의 `|` 를 쓰지 않은 표도 표로 만들고, 할 일 항목 `- [ ]`·`- [x]` 는 `☐`·`☑` 로 넣습니다.
+- 취소선 `~~글~~` 과 밑줄 `<u>글</u>` 은 그 글자 모양으로 넣습니다(HTML 표 칸은 밑줄만). 제목 표·목차처럼 글자만 담는 자리에는 글만 남습니다.
 - 개조식 장 안 절은 `### 1. 절 제목`(번호칸 띠), □ 대항목은 번호 없는 `### 제목` 입니다. 표 바로 앞 「< 표 제목 >」 문단은 가운데 캡션, 「(단위: 억원)」은 오른쪽 작은 글씨, 표 바로 뒤 「자료 : …」는 출처행이 됩니다(보고서·계획서·서울방침도 캡션·단위 줄 같은 처리, 자료 줄은 ※ 참고).
 - 광진구(`gwangjin`, 별칭 `광진구`): 광진구 보고서 사람 글 23건 실측 서식. `#` 제목 뒤 날짜 줄(`2026\. 10. 28.(수)`)과 ☎ 담당 줄은 머리 표 둘째 줄(날짜 칸·담당 칸), 그 뒤 `>` 는 바탕 없는 요지 상자(0.12mm), `##` 은 Ⅰ 네모 칸 + 밑줄 장 제목, `⇒ …` 줄은 결론 점선 상자(#FFFAEB), 본문의 `>` 인용은 ※ 참고 점선 상자(#F2F2F2), 표 첫 칸에 "우리 구"·"광진"이 든 줄은 강조 바탕(#FFFAEB), 표 머리 #F0F0F0. □ HY견고딕 16·○ 신명 태명조 15·- 신명 태명조 14·※ 맑은 고딕 13, 여백 좌우 18·위아래 15mm, 두 글자 □ 제목은 "현    황"처럼 띄웁니다. 글은 `writing_guide`(`agency: "광진구"`) 규칙대로 쓰고 `lint --writing 광진구`로 견줍니다.
 - 요약 상자 바탕은 `summaryFill`(`--summary-fill`, MCP `summary_fill`)로 `#RRGGBB` 또는 `none` 을 고릅니다.
@@ -285,7 +286,7 @@ await parse(buffer, { plain: true, htmlTables: true })   // 글 위주 + 모든 
 await parse(buffer, { ocr: true })      // OCR 필요 쪽 + 그림 속 글 (PP-OCRv5 korean, 첫 사용 시 모델 ~18MB 다운로드)
 await parse(buffer, { ocr: "force" })   // 전 쪽 강제
 await parse(buffer, {                   // 외부 OCR (Claude Vision, Tesseract 등)
-  ocr: async (pageImage, pageNumber, mimeType) => myOcrService.recognize(pageImage),
+  ocr: async (pageImage, pageNumber, mimeType, area) => myOcrService.recognize(pageImage),  // area: "page" | "image" | "line"
 })
 ```
 
@@ -298,6 +299,9 @@ await parse(buffer, {                   // 외부 OCR (Claude Vision, Tesseract 
   CPU를 덜 쓰게 하려면 `KORDOC_ORT_THREADS=2`처럼 모델 계산에 쓸 스레드 수를 정합니다(글 OCR 기본은 코어의 80%이고, 더 크게 줘도 8개까지만 씁니다. 스레드마다 모델을 따로 올려 메모리를 씁니다. 수식·PII는 물리 코어 수). 메모리를 줄이려면 맥에서는 `KORDOC_ORT_PROVIDERS=cpu`도 함께 줍니다(GPU를 쓰는 동안은 스레드 수를 줄여도 메모리가 줄지 않습니다). 문서를 여러 프로세스로 나눠 읽거나 다른 작업과 함께 돌릴 때 씁니다. 우선순위를 낮춰 천천히 돌릴 때는 `KORDOC_OCR_PAGE_TIMEOUT_SEC=300`처럼 쪽 하나의 제한 시간을 늘립니다(기본은 글 120초, 수식 60초이고, 넘긴 쪽은 건너뛰고 경고합니다).
 - 텍스트층이 없거나 깨진 쪽, 스캔에 다른 프로그램의 OCR 글을 숨은 글자층으로 얹은 쪽만 OCR 하고, 스캔본의 표 구조도 복원합니다.
   `ocr: true` 가 아니면 숨은 글자층의 글을 그대로 내고 `SCAN_TEXT_LAYER` 로 경고합니다.
+- 텍스트층이 대부분 멀쩡한 쪽에 유니코드 매핑이 없는 글자(`���ml`)가 섞여 있으면 그 글자가 든 줄만 잘라 OCR 로 채웁니다(`ocr: true`·함수. 깨진 글자가 20% 이상이거나 돌린 쪽은 제외).
+  앞뒤 글자와 맞지 않으면 채우지 않습니다. 줄 전체가 깨졌으면 맞춰 볼 글자가 없어 읽은 대로 채우므로 틀릴 수 있습니다. 채운 글자 수는 쪽마다 `OCR_APPLIED` 로, 읽지 못한 이유는 `OCR_FALLBACK` 으로 알립니다.
+  외부 OCR 함수는 이런 줄마다 한 번씩 더 불립니다(문서마다 1,000번까지. 이런 줄이 200개를 넘는 쪽은 읽지 않습니다).
 - 스캔에 찍힌 붉은 도장은 붉은 잉크를 빼고 읽어 아래 글을 살립니다. 도장에 새긴 글은 결과에 없습니다(`OCR_STAMP` 경고).
   도장 자리는 `ocrLines` 의 쪽마다 `stamps` 상자로 받습니다. 그 자리와 겹친 줄은 도장에 가려 잘못 읽었을 수 있습니다.
 - 모델 관리: `kordoc models --status` (폐쇄망은 `--export`/`--import`).
@@ -734,7 +738,7 @@ ZIP 종류를 가르려면 `detectFormat()` 이 `hwpx` 일 때 `await detectZipF
 | `markdownToHwpx(markdown, options?)` | Markdown → HWPX (테마·서식 프로필·쪽 옵션·공문서 프리셋) |
 | `hwpxToProfile(buffer)` | 참조 HWPX → 표 서식 프로필 JSON (`markdownToHwpx(md, { profile })` 로 재현) |
 | `buildAgencyPack(name, samples, into?)` · `loadAgencyPack(buf)` · `packTemplate(pack, kind?)` | 기관팩 만들기·읽기·종류별 견본 — `markdownToHwpx(md, { template: packTemplate(pack) })` ([기관팩](agency-pack.md)) |
-| `markdownToPdf(markdown, options?)` / `blocksToPdf(blocks, options?)` | Markdown·IRBlock[] → PDF (`puppeteer-core` 별도 설치) |
+| `markdownToPdf(markdown, options?)` / `blocksToPdf(blocks, options?)` | Markdown·IRBlock[] → PDF (`puppeteer-core` 별도 설치). 문단 안 줄바꿈은 `blocksToPdf` 가 줄을 나눠 그리고 `markdownToPdf` 는 빈칸으로 잇는다(`parse()` 의 `markdown` 을 넘길 때는 `breaks: true`) |
 | `renderHtml(blocks, options?)` | IRBlock[] → 인쇄용 HTML (puppeteer 불필요, 원문 HTML 은 허용 태그만 통과 + CSP) |
 | `renderHwpxToSvg(buffer, options?)` | HWPX → 레이아웃 보존 SVG — 다페이지·형광펜·도형, 캐시 없으면 `reflow` |
 | `renderDocument(입력, { format, pages?, … })` | HWPX·HWP(5.x) → 쪽별 svg/png/jpeg·문서 html/pdf 자산 + `RenderScene`(쪽 로컬 pt bbox·결정적 region id) |

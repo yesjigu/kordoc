@@ -231,6 +231,7 @@ await markdownToHwpx(md, {
 ```
 
 - Column alignment in a table separator row (`:-:`, `--:`) centers or right-aligns the cells; official-document mode picks alignment from the column content instead. Tables written without the outer `|` are recognized, and task items `- [ ]` and `- [x]` become `☐` and `☑`.
+- Strikethrough `~~text~~` and underline `<u>text</u>` become the matching character formatting (HTML table cells: underline only). Places that hold plain characters, such as title boxes and the table of contents, keep only the text.
 - Tables follow government conventions automatically (shaded header, double bottom rule, content-proportional widths). Themes and a reference document's table format (`hwpxToProfile`) are accepted too.
 - For the report, plan, gaejosik and bangchim presets, a blockquote right after the `#` title (`> …하고자 함`) becomes the summary box (gaejosik puts it under the title box on the first body page; with `cover: false` a single leading `#` becomes that title box on page 1 and the TOC is off by default, while several `#` headings stay chapter headers). Keep it to one sentence (commas allowed) within three lines; longer or multi-sentence summaries produce a warning. For ministry, `> ▪ …` blockquotes become performance summary boxes wherever they appear.
 - In gaejosik, a numbered `### 1. Section` becomes a section band (number cell + underlined title); an unnumbered `### Title` stays a □ item. A `< Table title >` paragraph right before a table is a centred caption, `(단위: 억원)` is a small right-aligned unit line, and a `자료 : …` line right after a table is a source line (report, plan and bangchim treat captions and unit lines the same way; source lines become ※ notes).
@@ -283,7 +284,7 @@ Requests accept `ocr` (`"off"` · `"auto"` · `"force"`), `formulaOcr` and `pass
 await parse(buffer, { ocr: true })      // pages that need OCR + text in images (PP-OCRv5 korean, ~18MB model on first use)
 await parse(buffer, { ocr: "force" })   // force every page
 await parse(buffer, {                   // external OCR (Claude Vision, Tesseract, …)
-  ocr: async (pageImage, pageNumber, mimeType) => myOcrService.recognize(pageImage),
+  ocr: async (pageImage, pageNumber, mimeType, area) => myOcrService.recognize(pageImage),  // area: "page" | "image" | "line"
 })
 ```
 
@@ -296,6 +297,9 @@ await parse(buffer, {                   // external OCR (Claude Vision, Tesserac
   To use less CPU, set the number of threads for model inference, e.g. `KORDOC_ORT_THREADS=2` (default for text OCR: 80% of the cores; never more than 8 even if set higher, since each thread loads its own copy of the model; formula and PII models: the number of physical cores). To save memory on a Mac, also set `KORDOC_ORT_PROVIDERS=cpu`; fewer threads do not lower memory while the GPU is in use. Useful when several processes parse at once or kordoc runs in the background. If you run it at low priority, raise the per-page time limit, e.g. `KORDOC_OCR_PAGE_TIMEOUT_SEC=300` (default: 120 s for text, 60 s for formulas; pages over the limit are skipped with a warning).
 - Only pages without a text layer, with a broken one, or with another program's OCR text hidden over the scan are OCR'd, and table structure is recovered from scans.
   Without `ocr: true` such hidden OCR text is returned as is, with a `SCAN_TEXT_LAYER` warning.
+- When a page with an otherwise good text layer contains characters without a Unicode mapping (`���ml`), only the lines holding them are cropped and OCR'd to fill them in (`ocr: true` or a function; not on rotated pages or when 20% or more of the characters are broken).
+  A character is left as is when the text around it does not match. A line that is broken entirely has nothing to match, so it is filled as read and may be wrong. Each page reports how many characters were filled (`OCR_APPLIED`) or why they could not be read (`OCR_FALLBACK`).
+  An external OCR function is called once more for each such line (up to 1,000 per document; pages with more than 200 such lines are not read).
 - Red seals stamped on a scan are lightened before reading, so the text under them survives. The seal text itself is not returned (`OCR_STAMP` warning).
   Each page in `ocrLines` lists the seal areas as `stamps` boxes; lines overlapping them may be misread.
 - Model management: `kordoc models --status` (`--export`/`--import` for air-gapped networks).
@@ -741,7 +745,7 @@ To tell ZIP formats apart, call `await detectZipFormat(buffer)` when `detectForm
 | `markdownToHwpx(markdown, options?)` | Markdown → HWPX (theme, format profile, page options, official-document presets) |
 | `hwpxToProfile(buffer)` | reference HWPX → table format profile JSON (reuse via `markdownToHwpx(md, { profile })`) |
 | `buildAgencyPack(name, samples, into?)` · `loadAgencyPack(buf)` · `packTemplate(pack, kind?)` | build / read an agency pack and get the template for a document kind — `markdownToHwpx(md, { template: packTemplate(pack) })` ([agency packs](agency-pack-en.md)) |
-| `markdownToPdf(markdown, options?)` / `blocksToPdf(blocks, options?)` | Markdown / IRBlock[] → PDF (install `puppeteer-core` separately) |
+| `markdownToPdf(markdown, options?)` / `blocksToPdf(blocks, options?)` | Markdown / IRBlock[] → PDF (install `puppeteer-core` separately). `blocksToPdf` keeps line breaks inside a paragraph; `markdownToPdf` joins them with a space (pass `breaks: true` for the `markdown` returned by `parse()`) |
 | `renderHtml(blocks, options?)` | IRBlock[] → print-ready HTML (no puppeteer; raw HTML passes only allowed tags, plus CSP) |
 | `renderHwpxToSvg(buffer, options?)` | HWPX → layout-preserving SVG — multi-page, highlights, shapes; `reflow` when cache-less |
 | `renderDocument(input, { format, pages?, … })` | HWPX / HWP (5.x) → per-page svg/png/jpeg or document html/pdf assets + `RenderScene` (page-local pt bboxes, deterministic region ids) |

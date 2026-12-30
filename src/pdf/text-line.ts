@@ -24,6 +24,9 @@ export interface PdfTextItem {
   gaps?: { words: number; at: number[]; tight: number }
   /** 자간으로 보고 공백을 걷기 전 글 (NormItem.spaced) */
   spaced?: string
+  /** 유니코드를 모르는 글리프의 위치와 글자 코드. text 는 위치를 기록할 때의 글 — 뒤에서 되살린 글자를 구분한다.
+   *  ambiguous 는 채우지 않을 조각: 코드가 공백 문자와 겹치는 글리프가 있어 깨진 글자 수를 모르거나, 보이지 않게(흰 글자 포함) 적었다 (broken-text.ts) */
+  lost?: { text: string; at: number[]; codes: number[]; spans: Array<[x1: number, x2: number]>; ambiguous?: boolean }
 }
 
 export interface NormItem {
@@ -165,7 +168,7 @@ export function collapseEvenSpacing(text: string, whole = true, typed?: (pair: s
     // 띄운 줄("· 샘씨엔에스 , 후 성 ,")은 접는다
     const wordy = visible.reduce((n, t) => n + (t.match(/[가-힣]{3,}/g) ?? []).reduce((m, w) => m + w.length, 0), 0) >= singleCharCount &&
       visible.every(t => t.length !== 1 || /[가-힣]/.test(t))
-    if (tokens.length >= 3 && singleCharCount / tokens.length >= 0.7 && !wordy && !isDateUnitBlank(visible) && !typedSingles(visible, typed)) return tokens.join("")
+    if (tokens.length >= 3 && singleCharCount / tokens.length >= 0.7 && !wordy && !isDateUnitBlank(visible) && !typedSingles(visible, typed)) return tokens.join("").replace(/[\u2065\u1fff]/g, "") // 공백 글리프 자리표시(quality.ts)도 뗀다
   }
 
   // 2. 부분 균등배분: 한글 1자가 3개+ 연속 (2자 단어는 건드리지 않음)
@@ -339,7 +342,7 @@ export function normalizeItems(rawItems: PdfTextItem[]): NormItem[] {
     const h = Math.round(i.height)
     // 공백 글리프를 U+0000 으로 매긴 글꼴 — 낱말 끝에 붙은 NUL 이 공백 폭을 차지한 채 제어 문자 정리에서 지워져 "다음 글을 읽고"가
     // "다음글을읽고"가 됐다(온새미로 교재). 글 뒤에 붙은 끝 NUL 런은 공백이다: 폭에서 공백 몫(0.3em)을 덜고 다음 아이템에 공백 힌트
-    if (/[^\u0000]\u0000+$/.test(i.str)) {
+    if (/[^\u0000\u1fff][\u0000\u1fff]+$/.test(i.str)) {
       w = Math.max(1, Math.round(i.width - Math.round(Math.max(Math.hypot(i.transform[2], i.transform[3]), Math.hypot(i.transform[0], i.transform[1]))) * 0.3))
       spacePositions.push({ x: x + w, y })
     }
