@@ -168,6 +168,7 @@ writeFileSync("application_filled.hwpx", Buffer.from(filled.output as ArrayBuffe
 - Array values fill the occurrences of the same label in order. Sub-label cells next to a row header (`상호 또는 법인명칭` or `성 명` beside `신청인` or `대표자`)
   are not treated as value cells, so the order does not depend on which other keys are given. Keys with no cell to write are reported in `unmatched`.
 - Date placeholders under a column header (`년 월 - 년 월`) are overwritten with the value.
+- Multi-line cells that hold their own empty labels or a signature line (`성 명 : (인)`, `주 소 :`) are not overwritten with the value of the neighbouring label either. Pass the labels inside the cell (`성명`, `주소`) as keys: the value goes after the colon and `(인)` stays.
 - Lines such as `업 체 명 :` inside a one-cell box (pledge forms) are filled like body text, and a trailing seal mark `(인)` or `(서명 또는 인)` is kept.
 - Two-row headers (vertically merged `기 간` and `근 무 처`, plus `분야` and `내용` under `담당업무`) fill all four columns in the data rows below.
 - `filled[].target` is the cell the value was written to — `{ table, row, col }`: the table ordinal in the `--keep-layout-tables --keep-empty-cols`
@@ -301,6 +302,7 @@ await parse(buffer, {                   // external OCR (Claude Vision, Tesserac
   A character is left as is when the text around it does not match. A line that is broken entirely has nothing to match, so it is filled as read and may be wrong. Each page reports how many characters were filled (`OCR_APPLIED`) or why they could not be read (`OCR_FALLBACK`).
   An external OCR function is called once more for each such line (up to 1,000 per document; pages with more than 200 such lines are not read).
 - Red seals stamped on a scan are lightened before reading, so the text under them survives. The seal text itself is not returned (`OCR_STAMP` warning).
+- Punch holes and dotted logos at the top or bottom edge of a scan are left out when they are read as "C C C" (`OCR_MARGIN_GLYPH` warning). The removed lines are listed in `ocrLines: "all"` with `dropped: true`.
   Each page in `ocrLines` lists the seal areas as `stamps` boxes; lines overlapping them may be misread.
 - Model management: `kordoc models --status` (`--export`/`--import` for air-gapped networks).
 - Text in images embedded in HWP/HWPX bodies is read only with `ocr: true`, `"force"` or a function, and is inserted as paragraphs or tables right after that image block

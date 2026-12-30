@@ -484,14 +484,65 @@ const ADDRESS_CONT_RE = /^\s*(?:[가-힣A-Za-z]{0,12}\s*)?\d+\s*(?:동|호|층|�
 const THOUSANDS_RE = /(?<![\d,])\d{1,3}(?:,\d{3})+(?!\d|,\d)/g
 /** 이름표 바로 뒤 첨자 주석("신청인<sup>1)</sup>:")은 이름표 밖이다. 종전엔 쌍점 앞이 글자가 아니라 이름표로 못 읽었다 */
 const INLINE_LABEL_RE = /((?:[가-힣A-Za-z]{1,10} )?)([가-힣A-Za-z]{2,10})(?:<(su[bp])>[^<]{1,10}<\/\3>)?\s*[:：]/g
+/** 날인 표시 한 개 */
+const SEAL = String.raw`[(（]\s*(?:인|직\s*인|서\s*명|날\s*인)(?:\s*(?:또는|및|[/,ㆍ·・])\s*(?:인|직\s*인|서\s*명|날\s*인))?\s*[)）]`
 /** 값 끝의 날인 표시("(인)"·"(직인)"·"(서명 또는 인)"·"(인/서명)"): 값이 아니라 도장 자리(place_seal 앵커)라 값 범위에서 뺀다. 종전엔 "대표자 : (인)" 을
  *  채우면 "(인)" 이 값으로 덮여 사라졌다 (#146) */
-const SEAL_TAIL_RE = /[(（]\s*(?:인|직\s*인|서\s*명|날\s*인)(?:\s*(?:또는|및|[/,ㆍ·・])\s*(?:인|직\s*인|서\s*명|날\s*인))?\s*[)）]\s*$/
+const SEAL_TAIL_RE = new RegExp(`${SEAL}\\s*$`)
+/** 값 가운데에 홀로 선 날인 표시("성명 :      (서명)     위 원  성명 :"): 값은 그 앞에서 끝난다. 종전엔 다음 이름표 앞까지를 값으로 보아
+ *  "(서명)     위 원" 이 이름으로 덮여 앞사람의 서명 자리가 사라졌다 */
+const SEAL_MID_RE = new RegExp(`(?<=^|\\s)${SEAL}(?=\\s)`)
+/** 여러 칸 표의 오른쪽 끝 칸에서 이름표와 쌍점뿐인 줄("주 소 :"·"성 명 : (인)"): 옆에 값 칸이 없으니 쌍점 뒤가 값 자리다 */
+export const CELL_COLON_RE = new RegExp(`^\\s*[^:：\\s][^:：]{0,24}[:：]\\s*(?:${SEAL}\\s*)?$`)
 /** 값 칸 끝의 성별 고르기 표지("( 남 ㆍ 여 )"): 날인 표지처럼 두고 그 앞에 값을 적는다. 종전엔 "생년월일(성별)" 값이 표지를 지웠다 (52차) */
 const GENDER_TAIL_RE = /[(（]\s*남\s*[ㆍ·・･,/]\s*여\s*[)）]\s*$/
+/** 서명란 줄에서 이름표 앞에 오는 날짜 자리("    년    월    일     신청인          (서명 또는 인)") */
+const SIGN_DATE_RE = /^(?:\d{0,4}\s*년\s*)?\d{0,2}\s*월\s*\d{0,2}\s*일\s+/
+
+/**
+ * 쌍점 없는 서명란 줄("신청인            (서명 또는 인)")의 이름표와 그 뒤 빈칸 [start, end). 줄 전체가 이름표·빈칸·날인 표시일 때만 본다.
+ * 이름표가 키와 꼭 같은지는 호출자가 본다(signKey). 종전엔 쌍점이 없다고 빈칸으로 읽지 못해 이름을 못 적었다
+ */
+export function signSlot(text: string): { label: string; start: number; end: number } | undefined {
+  const end = text.search(SEAL_TAIL_RE)
+  if (end < 1) return undefined
+  const head = text.slice(0, end).trimEnd(), label = head.trimStart().replace(SIGN_DATE_RE, "")
+  if (!label || head.length === end || label.length > 80 || /[:：\n]/.test(label) || normalizeLabel(label).length > 20) return undefined
+  return { label, start: head.length, end }
+}
+
+/** 서명란 이름표와 꼭 같은 키(끝 괄호 설명은 떼고도 본다: "출원인(대리인)" ← "출원인"). 칸 찾기가 날인 표시까지 이름으로 내는 칸("관계인 (서명)")도
+ *  있어 줄 전체도 이름으로 받는다. 앞부분만 같은 이름은 맞추지 않는다 */
+export function signKey(line: string, label: string, values: ValueCursor, blockedLabels?: Set<string>): string | undefined {
+  const names = [normalizeLabel(label), labelBase(label), normalizeLabel(line)]
+  return names.some(k => k !== undefined && blockedLabels?.has(k)) ? undefined : names.find(k => k !== undefined && values.available(k))
+}
+
+/** 표마다 옆·아래 칸에 값을 적었거나 덮지 않고 둔 이름표 칸의 글(정규화): 그 칸 안 서명란 줄("확인자 (서명)")에는 또 적지 않는다 */
+export function namedCells(records: Iterable<{ label: string; target?: FormField["target"] } | null>): Map<number, Set<string>> {
+  const out = new Map<number, Set<string>>()
+  for (const r of records) {
+    if (!r?.target) continue
+    const names = out.get(r.target.table) ?? new Set()
+    names.add(normalizeLabel(r.label))
+    out.set(r.target.table, names)
+  }
+  return out
+}
+
 /** 균등 배분 라벨("업 체 명 :"·"대 표 자 :"·"상   호:") — 한 글자씩 같은 너비(1~3칸)로 띄운 2~8자. 앞이 글자면 낱말 중간이라 보지 않는다 (#146).
  *  종전엔 한 칸 띄움만 읽어 서명란 "주   소:"·"상   호:"·"성   명:" 이 매칭되지 않았다 (#151) */
 const SPACED_INLINE_LABEL_RE = /(?<![가-힣A-Za-z]\s?)([가-힣]( {1,3})[가-힣](?:\2[가-힣]){0,6})\s*[:：]/g
+
+/** 같은 줄에서 pos 앞에 열린 채 남은 가장 안쪽 괄호. 여는 짝이 없는 닫는 괄호("1)"·"가)")는 번호라 건너뛴다 */
+function openBracket(text: string, pos: number): string | undefined {
+  const stack: string[] = []
+  for (const c of text.slice(text.lastIndexOf("\n", pos - 1) + 1, pos)) {
+    if (BRACKET_PAIR[c]) stack.push(c)
+    else if (stack.length && c === BRACKET_PAIR[stack[stack.length - 1]]) stack.pop()
+  }
+  return stack.at(-1)
+}
 
 /**
  * 인라인 양식 한 줄을 라벨 단위로 분해 — 한 줄에 라벨이 여러 개인 양식
@@ -544,14 +595,9 @@ export function scanInlineSegments(text: string): InlineSegment[] {
     }
     if (sep !== -1) ve = vs + sep
     if (ve - vs > 100) ve = vs + 100
-    // 라벨 앞 여는 괄호("[부서명: 스마트정보과]")의 짝 닫는 괄호에서 값이 끝난다. 값 안에 같은 괄호가 또 열리면 짝을 센다
-    // ("(출처: S. Nadalin et al. (2016))" → "S. Nadalin et al. (2016)")
-    const opener = (from: number): string | undefined => {
-      let ob = from - 1
-      while (ob >= 0 && text[ob] === " ") ob--
-      return BRACKET_PAIR[text[ob]] ? text[ob] : undefined
-    }
-    const open = opener(cur.start) ?? (cur.extStart !== undefined ? opener(cur.extStart) : undefined)
+    // 라벨 앞에 열린 채 남은 괄호("[부서명: 스마트정보과]"·"(단위 : 개, 기준 : 2015. 3. 31.)")의 짝 닫는 괄호에서 값이 끝난다. 종전엔 라벨 바로 앞의
+    // 괄호만 보아 뒤 라벨을 채우면 ")" 가 지워졌다. 값 안에 같은 괄호가 또 열리면 짝을 센다("(출처: S. Nadalin et al. (2016))" → "S. Nadalin et al. (2016)")
+    const open = openBracket(text, cur.start)
     if (open) {
       const close = BRACKET_PAIR[open]
       for (let i = vs, depth = 0; i < ve; i++) {
@@ -559,7 +605,7 @@ export function scanInlineSegments(text: string): InlineSegment[] {
         else if (text[i] === close && depth-- === 0) { ve = i; break }
       }
     }
-    const seal = text.slice(vs, ve).search(SEAL_TAIL_RE)
+    const mid = text.slice(vs, ve).search(SEAL_MID_RE), seal = mid !== -1 ? mid : text.slice(vs, ve).search(SEAL_TAIL_RE)
     if (seal !== -1) ve = vs + seal
     const sealAt = ve
     while (ve > vs && /\s/.test(text[ve - 1])) ve--

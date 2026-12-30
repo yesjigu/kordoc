@@ -5,7 +5,7 @@ import { isLabelCell, isSubLabelBeside, isNameSubLabel, isDatePlaceholder, colum
 import { processChartMap } from "./process-chart.js"
 import { cellTextBlocks, setBlockText, writeCellBlocks } from "./ir-text.js"
 import { keepReason, isBlankSlot, isGroupHeadBelow, isUnitHeadPair, settleKept, type Kept } from "./keep.js"
-import { normalizeLabel, labelBase, notePattern, findMatchingKey, normalizeValues, resolveUnmatched, isForeignLabel, isExplainedLabel, fillInCellPatterns, scanInlineSegments, matchInlineSegment, clampSegmentEnd, padInsertion, printedUnit, cellValueSlot, inCellSlot, isAllLabelRow, isFilledPairs, pairValueCells, settleOverwrites, settleLeftover, ValueCursor, type FillInput, type Overwrite, type PatternFilled, type ValueSlot } from "./match.js"
+import { normalizeLabel, labelBase, notePattern, findMatchingKey, normalizeValues, resolveUnmatched, isForeignLabel, isExplainedLabel, fillInCellPatterns, scanInlineSegments, matchInlineSegment, clampSegmentEnd, signSlot, signKey, namedCells, CELL_COLON_RE, padInsertion, printedUnit, cellValueSlot, inCellSlot, isAllLabelRow, isFilledPairs, pairValueCells, settleOverwrites, settleLeftover, ValueCursor, type FillInput, type Overwrite, type PatternFilled, type ValueSlot } from "./match.js"
 import { escapeLiteralTags } from "../script-tags.js"
 import { escapeLiteralDollar } from "../table/builder.js"
 
@@ -133,8 +133,14 @@ export function fillFormFields(
   }
 
   // 3) 인라인 "라벨: 값" 패턴 교체 — 한 칸짜리 표(서약서 상자)의 줄도 본문처럼, 문서 순서대로 (filler-hwpx 전략 3 과 같은 범위, #146)
+  const named = namedCells([...filled, ...kept])
   for (const block of cloned) {
-    if (block.type === "table" && block.table) { fillBoxLines(block.table, allTables.indexOf(block.table), cursor, filled, matchedLabels, kept, blockedLabels); continue }
+    if (block.type === "table" && block.table) {
+      if (!fillBoxLines(block.table, allTables.indexOf(block.table), cursor, filled, matchedLabels, kept, blockedLabels)) {
+        for (const t of collectIRTables([block], 0)) fillCellLines(t, allTables.indexOf(t), cursor, filled, matchedLabels, kept, named, blockedLabels)
+      }
+      continue
+    }
     if (block.type !== "paragraph" || !block.text) continue
     const newText = fillInlineFields(block.text, cursor, filled, matchedLabels, kept, blockedLabels)
     if (newText !== block.text) setBlockText(block, newText)
@@ -151,19 +157,57 @@ export function fillFormFields(
   return { blocks: cloned, filled: live, unmatched, ...(warnings.length > 0 ? { warnings } : {}) }
 }
 
-/** 한 칸짜리 표의 "업 체 명 :" 줄 채우기 (#146). 칸 문단에 강조·그림이 있으면 렌더가 칸 글 대신 문단 블록을 쓰므로 건드리지 않는다 */
-function fillBoxLines(table: IRTable, tableIndex: number, cursor: ValueCursor, filled: FormField[], matchedLabels: Set<string>, kept: Kept[], blockedLabels?: Set<string>): void {
-  if (table.rows !== 1 || table.cols !== 1) return
+/** 여러 칸 표의 칸 안 서명란 줄("신청인 (서명 또는 인)")과 오른쪽 끝 칸의 이름표 줄("주 소 :", CELL_COLON_RE)에 적는다 (filler-hwpx 전략 3 과
+ *  같은 규칙). 종전엔 이 경로만 이름표 줄을 못 채웠다 */
+function fillCellLines(
+  table: IRTable, tableIndex: number, cursor: ValueCursor, filled: FormField[], matchedLabels: Set<string>, kept: Kept[], named: Map<number, Set<string>>, blockedLabels?: Set<string>,
+): void {
+  const covered = coveredPositions(table)
+  for (const [row, cells] of table.cells.entries()) for (const [col, cell] of cells.entries()) {
+    if (!cell?.text || !/[)）:：]/.test(cell.text) || covered.has(`${row},${col}`) || named.get(tableIndex)?.has(normalizeLabel(cell.text))) continue
+    const target = { table: tableIndex, row, col }, last = col + cell.colSpan === table.cols && !cell.blocks?.some(b => b.type === "table")
+    const fill = (l: string): string => last && CELL_COLON_RE.test(l)
+      ? fillInlineFields(l, cursor, filled, matchedLabels, kept, blockedLabels, target, true)
+      : fillSignLine(l, cursor, filled, matchedLabels, blockedLabels, target) ?? l
+    const blocks = cellTextBlocks(cell)
+    if (!blocks) {
+      cell.text = cell.text.split("\n").map(fill).join("\n")
+      continue
+    }
+    for (const b of blocks) {
+      const old = b.text ?? "", next = fill(old)
+      if (next === old) continue
+      setBlockText(b, next)
+      cell.text = cell.text.replace(old.trim(), () => next.trim())
+    }
+  }
+}
+
+/** 서명란 줄 하나(signSlot): 이름표와 날인 표시 사이에 값을 적은 글. 서명란 줄이 아니거나 맞는 키가 없으면 undefined */
+function fillSignLine(text: string, values: ValueCursor, filled: FormField[], matchedLabels: Set<string>, blockedLabels?: Set<string>, target?: FormField["target"]): string | undefined {
+  const sign = signSlot(text), key = sign && signKey(text, sign.label, values, blockedLabels), value = key && values.consume(key)
+  if (!sign || !key || value === undefined) return undefined
+  values.markFirst(key, "")
+  matchedLabels.add(key)
+  filled.push({ label: sign.label, value, row: -1, col: -1, key, ...(target ? { target } : {}) })
+  return text.slice(0, sign.end) + irText(value) + " " + text.slice(sign.end)
+}
+
+/** 한 칸짜리 표의 "업 체 명 :" 줄 채우기 (#146). 칸 문단에 강조·그림이 있으면 렌더가 칸 글 대신 문단 블록을 쓰므로 건드리지 않는다.
+ *  이 규칙이 맡는 표면 true */
+function fillBoxLines(table: IRTable, tableIndex: number, cursor: ValueCursor, filled: FormField[], matchedLabels: Set<string>, kept: Kept[], blockedLabels?: Set<string>): boolean {
+  if (table.rows !== 1 || table.cols !== 1) return false
   const cell = table.cells[0]?.[0]
-  if (!cell?.text || cell.blocks?.some(b => b.type !== "paragraph" || b.spans?.length || b.footnoteText)) return
+  if (!cell?.text || cell.blocks?.some(b => b.type !== "paragraph" || b.spans?.length || b.footnoteText)) return false
   const lines = cell.text.split("\n")
   const next = lines.map(l => fillInlineFields(l, cursor, filled, matchedLabels, kept, blockedLabels, { table: tableIndex, row: 0, col: 0 }))
-  if (next.every((l, i) => l === lines[i])) return
+  if (next.every((l, i) => l === lines[i])) return true
   cell.text = next.join("\n")
   if (cell.blocks) {
     const changed = new Map(lines.map((l, i) => [l.trim(), next[i]] as const).filter(([l, n]) => l !== n.trim()))
     for (const b of cell.blocks) if (b.text && changed.has(b.text.trim())) b.text = changed.get(b.text.trim())!
   }
+  return true
 }
 
 /** 글의 인라인 이름표("성명:"·확장 "신청인 성명:") */
@@ -471,9 +515,11 @@ function fillInlineFields(
   blockedLabels?: Set<string>,
   /** 상자 칸 줄이면 그 칸 (FormField.target) */
   target?: FormField["target"],
+  /** 이름이 키와 꼭 같고 아직 안 쓴 스칼라만 */
+  once = false,
 ): string {
   const segments = scanInlineSegments(text)
-  if (segments.length === 0) return text
+  if (segments.length === 0) return fillSignLine(text, values, filled, matchedLabels, blockedLabels, target) ?? text
 
   // 확장 라벨("신청인 성명") 정확 매칭 우선 — "성명" 붕괴 방지 (blockedLabels 포함 판정).
   // 매칭을 선계산해 다음 세그먼트가 확장 매칭이면 이전 값 끝을 그 어절 앞으로 당긴다.
@@ -486,6 +532,7 @@ function fillInlineFields(
     const matched = matches[i]
     if (matched === undefined) continue
     const matchKey = matched.key
+    if (once && ((!matched.viaExt && matchKey !== normalizeLabel(seg.label)) || (!values.isArray(matchKey) && matchedLabels.has(matchKey)))) continue
     const ve = clampSegmentEnd(text, seg, segments[i + 1], matches[i + 1]?.viaExt ?? false)
     if (!values.laterOk(matchKey, text.slice(seg.valueStart, ve))) continue // filler-hwpx 와 같은 규칙
     const why = keepReason([text.slice(seg.valueStart, ve)], !matched.viaExt && matchKey !== normalizeLabel(seg.label))
